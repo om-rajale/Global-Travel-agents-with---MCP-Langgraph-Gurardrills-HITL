@@ -15,14 +15,18 @@ OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
 @mcp.tool()
 def get_current_weather(city: str):
 
-    response = requests.get(
-        "https://api.openweathermap.org/data/2.5/weather",
-        params={
-            "q": city,
-            "appid": OPENWEATHER_API_KEY,
-            "units": "metric"
-        }
-    )
+    try:
+        response = requests.get(
+            "https://api.openweathermap.org/data/2.5/weather",
+            params={
+                "q": city,
+                "appid": OPENWEATHER_API_KEY,
+                "units": "metric"
+            },
+            timeout=10
+        )
+    except requests.RequestException as e:
+        return {"error": f"weather request failed: {e}", "city": city}
 
     data = response.json()
 
@@ -53,12 +57,17 @@ def get_forecast(city: str):
         "units": "metric"
     }
 
-    response = requests.get(
-        url,
-        params=params
-    )
+    try:
+        response = requests.get(url, params=params, timeout=10)
+    except requests.RequestException as e:
+        return {"error": f"forecast request failed: {e}", "city": city}
 
     data = response.json()
+
+    # API errors (bad key, unknown city, rate limit) return no "list" key —
+    # surface the error instead of crashing with a KeyError.
+    if response.status_code != 200 or "list" not in data:
+        return {"error": data.get("message", "forecast unavailable"), "city": city}
 
     forecast = []
 

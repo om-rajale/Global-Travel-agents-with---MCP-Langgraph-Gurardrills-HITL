@@ -1,270 +1,180 @@
+"""
+mcp_client.py — MCP connectivity for Wanderly (resilient edition).
+
+Connects to three MCP servers (Tavily hotels, AviationStack flights, custom
+Weather) and exposes thin async helpers used by the agents. Tool discovery is
+fault-isolated: if one server fails to start, the others still work, so the app
+degrades gracefully instead of failing wholesale.
+"""
+
 import os
 import sys
-from pathlib import Path
 import asyncio
+from pathlib import Path
 
 from dotenv import load_dotenv
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
-#load_dotenv()
 load_dotenv(override=True)
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 AVIATION_STACK_API_KEY = os.getenv("AVIATIONSTACK_API_KEY")
-
 OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
 
 BASE_DIR = Path(__file__).resolve().parent
 aviation_python = BASE_DIR / "aviationstack-mcp" / ".venv" / "Scripts" / "python.exe"
 if not aviation_python.exists():
     aviation_python = Path(sys.executable)
-
 weather_script = str(BASE_DIR / "custom_weather_mcp_server.py")
 
-client = MultiServerMCPClient(
-    {
-        "tavily": {
-            "transport": "streamable_http",
-            "url": f"https://mcp.tavily.com/mcp/?tavilyApiKey={TAVILY_API_KEY}"
-        },
+client = MultiServerMCPClient({
+    "tavily": {
+        "transport": "streamable_http",
+        "url": f"https://mcp.tavily.com/mcp/?tavilyApiKey={TAVILY_API_KEY}",
+    },
+    "aviationstack": {
+        "transport": "stdio",
+        "command": str(aviation_python),
+        "args": ["-m", "aviationstack_mcp", "mcp", "run"],
+        "env": {"AVIATION_STACK_API_KEY": AVIATION_STACK_API_KEY or ""},
+    },
+    "weather": {
+        "transport": "stdio",
+        "command": sys.executable,
+        "args": [weather_script],
+        "env": {"OPENWEATHER_API_KEY": OPENWEATHER_API_KEY or ""},
+    },
+})
 
-        "aviationstack": {
-            "transport": "stdio",
-            "command": str(aviation_python),
-            "args": [
-                "-m",
-                "aviationstack_mcp",
-                "mcp",
-                "run"
-            ],
-            "env": {
-                "AVIATION_STACK_API_KEY": AVIATION_STACK_API_KEY
-            }
-        },
-
-        "weather": {
-            "transport": "stdio",
-            "command": sys.executable,
-            "args": [
-                weather_script
-            ],
-            "env": {
-                "OPENWEATHER_API_KEY": OPENWEATHER_API_KEY
-            }
-        }
+_SERVERS = ["tavily", "weather", "aviationstack"]
+_tools_by_name: dict = {}
+_discovered = False
 
 
+async def _discover_tools() -> dict:
+    """Discover MCP tools once, isolating failures per server."""
+    global _tools_by_name, _discovered
+    if _discovered:
+        return _tools_by_name
 
-    }
+    collected, per_server_ok = {}, False
+    for name in _SERVERS:
+        try:
+            tools = await client.get_tools(server_name=name)  # per-server (newer adapters)
+            for t in tools:
+                collected[t.name] = t
+            per_server_ok = True
+        except TypeError:
+            per_server_ok = False
+            break  # this version lacks server_name; fall back to combined
+        except Exception as e:
+            print(f"[mcp] server '{name}' unavailable, skipping: {e}")
 
-)
+    if not per_server_ok and not collected:
+        try:
+            for t in await client.get_tools():
+                collected[t.name] = t
+        except Exception as e:
+            print(f"[mcp] combined tool discovery failed: {e}")
 
-
-# tools discovery
-# async def main():
-
-#     tools = await client.get_tools()
-
-#     print("\nAvailable MCP Tools:\n")
-
-#     for tool in tools:
-#         print(tool.name)
-
-
-# async def main():
-#     tools = await client.get_tools()
-
-#     search_tool = next(
-#         tool
-#         for tool in tools
-#         if tool.name == "tavily_search"
-#     )
-
-#     result = await search_tool.ainvoke(
-#         {
-#             "query": "Best hotels in Delhi"
-#         }
-#     )
-
-#     print(result)
-
-# asyncio.run(main()) 
+    _tools_by_name = collected
+    _discovered = True
+    if collected:
+        print("[mcp] tools ready:", ", ".join(sorted(collected)))
+    else:
+        print("[mcp] no MCP tools available — agents will use built-in fallbacks.")
+    return collected
 
 
-# search_tool = None
-
-# async def initialize_mcp():
-#     global search_tool
-#     if search_tool is not None:
-#         return
-
-#     tools = await client.get_tools()
-#     print("\nAvailable MCP Tools:")
-
-#     for tool in tools:
-#         print(tool.name)
-
-#     search_tool = next(
-#         tool
-#         for tool in tools
-#         if tool.name == "tavily_search"
-#     )
+def _get(name: str):
+    return _tools_by_name.get(name)
 
 
-
-search_tool = None
-aviation_tools = {}
-
-async def initialize_mcp():
-
-    global search_tool
-    global aviation_tools
-
-    if search_tool is not None and aviation_tools:
-        return
-
-    tools = await client.get_tools()
-
-    print("\nAvailable MCP Tools:\n")
-
-    for tool in tools:
-        print(tool.name)
-
-    search_tool = next(
-        tool
-        for tool in tools
-        if tool.name == "tavily_search"
-    )
-
-    aviation_tools = {
-        tool.name: tool
-        for tool in tools
-        if tool.name != "tavily_search"
-    }
-
-
-
-
-
+# ── Hotels (Tavily) ─────────────────────────────────────────────────────────
 async def tavily_mcp_search(query: str):
-    await initialize_mcp()
-    result = await search_tool.ainvoke(
-        {
-            "query": query
-        }
-    )
-    return result
-
-
-
-
-async def aviation_mcp_call(
-    tool_name: str,
-    tool_args: dict = None
-):
-    await initialize_mcp()
-    tool = aviation_tools.get(tool_name)
+    await _discover_tools()
+    tool = _get("tavily_search")
     if not tool:
-        tools = await client.get_tools()
-        tool = next((t for t in tools if t.name == tool_name), None)
+        return f"(Live hotel search unavailable) Curated stays in: {query}"
+    return await tool.ainvoke({"query": query})
+
+
+# ── Flights (AviationStack) ─────────────────────────────────────────────────
+async def aviation_mcp_call(tool_name: str, tool_args: dict = None):
+    await _discover_tools()
+    tool = _get(tool_name)
     if not tool:
         return f"{tool_name} tool not available"
+    return await tool.ainvoke(tool_args or {})
 
-    result = await tool.ainvoke(tool_args or {})
-    return result
 
+async def aviation_airports_airlines():
+    """Fetch airports + airlines concurrently; never raises."""
+    await _discover_tools()
+    ap, al = _get("list_airports"), _get("list_airlines")
+    results = await asyncio.gather(
+        ap.ainvoke({}) if ap else _const("Airport data unavailable"),
+        al.ainvoke({}) if al else _const("Airline data unavailable"),
+        return_exceptions=True,
+    )
+    airports = results[0] if not isinstance(results[0], Exception) else "Airport data unavailable"
+    airlines = results[1] if not isinstance(results[1], Exception) else "Airline data unavailable"
+    return airports, airlines
 
 
 async def get_airports():
-
-    await initialize_mcp()
-
-    tool = aviation_tools.get("list_airports")
-
-    if not tool:
-        return "Airport tool unavailable"
-
-    result = await tool.ainvoke({})
-
-    return result
+    return (await aviation_airports_airlines())[0]
 
 
 async def get_airlines():
-
-    await initialize_mcp()
-
-    tool = aviation_tools.get("list_airlines")
-
-    if not tool:
-        return "Airline tool unavailable"
-
-    result = await tool.ainvoke({})
-
-    return result
+    return (await aviation_airports_airlines())[1]
 
 
-
-
-
-weather_tool = None
-forecast_tool = None
-
-
-async def initialize_weather_tools():
-
-    global weather_tool, forecast_tool
-
-    if weather_tool is not None:
-        return
-
-    tools = await client.get_tools()
-
-    weather_tool = next(
-        t for t in tools
-        if t.name == "get_current_weather"
+# ── Weather (custom server) ─────────────────────────────────────────────────
+async def weather_bundle(city: str):
+    """Fetch current weather + forecast concurrently; never raises."""
+    await _discover_tools()
+    cw, fc = _get("get_current_weather"), _get("get_forecast")
+    results = await asyncio.gather(
+        cw.ainvoke({"city": city}) if cw else _const({"error": "weather unavailable"}),
+        fc.ainvoke({"city": city}) if fc else _const("forecast unavailable"),
+        return_exceptions=True,
     )
-
-    forecast_tool = next(
-        t for t in tools
-        if t.name == "get_forecast"
-    )
+    current = results[0] if not isinstance(results[0], Exception) else {"error": str(results[0])}
+    forecast = results[1] if not isinstance(results[1], Exception) else {"error": str(results[1])}
+    return current, forecast
 
 
 async def weather_mcp_search(city: str):
-
-    await initialize_weather_tools()
-
-    return await weather_tool.ainvoke(
-        {
-            "city": city
-        }
-    )
+    return (await weather_bundle(city))[0]
 
 
 async def forecast_mcp_search(city: str):
-
-    await initialize_weather_tools()
-
-    return await forecast_tool.ainvoke(
-        {
-            "city": city
-        }
-    )
+    return (await weather_bundle(city))[1]
 
 
+async def _const(value):
+    return value
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  DESTINATION EXTRACTOR  (regex/map first; LLM only as last resort)
+# ══════════════════════════════════════════════════════════════════════════
+import re
 from langchain_groq import ChatGroq
 
-# LLM
-llm = ChatGroq(
-    model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
-)
+_dest_llm = None
 
-###################################
-# Destination Extractor
-###################################
 
-import re
+def _get_dest_llm():
+    global _dest_llm
+    if _dest_llm is None:
+        try:
+            _dest_llm = ChatGroq(model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+                                 max_tokens=20, temperature=0.0, timeout=8, max_retries=1)
+        except Exception:
+            _dest_llm = None
+    return _dest_llm
+
 
 DESTINATION_MAP = {
     "japan": "Japan", "tokyo": "Tokyo", "kyoto": "Kyoto", "osaka": "Osaka",
@@ -281,8 +191,9 @@ DESTINATION_MAP = {
     "cairo": "Cairo", "maldives": "Maldives", "germany": "Germany",
     "amsterdam": "Amsterdam", "russia": "Russia", "moscow": "Moscow",
     "australia": "Australia", "sydney": "Sydney", "new zealand": "New Zealand",
-    "iceland": "Iceland", "norway": "Norway", "hawaii": "Hawaii"
+    "iceland": "Iceland", "norway": "Norway", "hawaii": "Hawaii",
 }
+
 
 def extract_destination(query: str):
     cleaned = query.strip()
@@ -299,14 +210,12 @@ def extract_destination(query: str):
         if key in tokens:
             return name
 
-    try:
-        prompt = f"Extract only the destination city or country from this query:\n{query}\nReturn only destination name."
-        response = llm.invoke(prompt)
-        res = response.content.strip().split("\n")[0].strip(". ")
-        return res if res else "Destination"
-    except Exception:
-        return "Destination"
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+    llm = _get_dest_llm()
+    if llm:
+        try:
+            prompt = f"Extract only the destination city or country from this query:\n{query}\nReturn only the destination name."
+            res = llm.invoke(prompt).content.strip().split("\n")[0].strip(". ")
+            return res or "Destination"
+        except Exception:
+            pass
+    return "Destination"

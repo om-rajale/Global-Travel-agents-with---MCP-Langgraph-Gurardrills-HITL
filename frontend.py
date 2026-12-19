@@ -2,7 +2,14 @@ import os
 import time
 from datetime import datetime
 import streamlit as st
+import streamlit.components.v1 as components
 from langchain_core.messages import HumanMessage, AIMessage
+
+# Load .env from THIS file's folder before importing the backend, so GROQ_API_KEY
+# is always found no matter which directory `streamlit run` was launched from.
+from pathlib import Path as _Path
+from dotenv import load_dotenv as _load_dotenv
+_load_dotenv(dotenv_path=_Path(__file__).resolve().parent / ".env", override=True)
 
 from main import app
 from guardrails import validate_user_input
@@ -556,6 +563,50 @@ div[data-testid="stButton"] button[kind="primary"]:hover {
 @keyframes spin {
     to { transform: rotate(360deg); }
 }
+
+/* ── Sidebar: warm travel-sunset → teal gradient ── */
+[data-testid="stSidebar"] {
+    background:
+        linear-gradient(180deg,
+            rgba(255, 107, 74, 0.18) 0%,
+            rgba(246, 192, 80, 0.08) 24%,
+            rgba(12, 16, 23, 0.35) 55%,
+            rgba(28, 212, 165, 0.16) 100%),
+        #0c1017 !important;
+    border-right: 1px solid rgba(246, 192, 80, 0.16);
+}
+[data-testid="stSidebar"] > div:first-child { backdrop-filter: blur(6px); }
+[data-testid="stSidebar"] hr { border-color: rgba(246, 192, 80, 0.18); }
+
+/* ── Route Explorer globe frame ── */
+.globe-wrap {
+    border: 1px solid rgba(246, 192, 80, 0.18);
+    border-radius: 20px;
+    background: radial-gradient(120% 90% at 50% 0%, rgba(28,212,165,0.08), rgba(12,16,23,0.6) 70%);
+    padding: 0.4rem 0.6rem 0.2rem;
+    margin-bottom: 0.4rem;
+}
+
+/* ── Continuously-moving travel / nature photo ribbon ── */
+.tmarquee { position: relative; overflow: hidden; border-radius: 18px;
+    border: 1px solid rgba(246,192,80,0.16); margin: 0.2rem 0 1.1rem;
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent);
+            mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
+.tmarquee-track { display: flex; width: max-content; gap: 14px; padding: 10px;
+    animation: tscroll 42s linear infinite; }
+.tmarquee:hover .tmarquee-track { animation-play-state: paused; }
+.tmarquee .tcard { position: relative; width: 236px; height: 130px; border-radius: 14px;
+    background-size: cover; background-position: center; flex: 0 0 auto;
+    box-shadow: 0 10px 26px -14px rgba(0,0,0,0.85); border: 1px solid rgba(255,255,255,0.08); }
+.tmarquee .tcard::before { content: ""; position: absolute; inset: 0; border-radius: 14px;
+    background: linear-gradient(180deg, transparent 45%, rgba(0,0,0,0.55)); }
+.tmarquee .tcard::after { content: attr(data-label); position: absolute; left: 10px; bottom: 8px;
+    color: #fff; font-weight: 700; font-size: 0.82rem; text-shadow: 0 2px 10px rgba(0,0,0,0.9); }
+@keyframes tscroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.tmarquee.mini { margin: 0.4rem 0 0.2rem; border-radius: 12px; }
+.tmarquee.mini .tmarquee-track { animation-duration: 28s; gap: 8px; padding: 6px; }
+.tmarquee.mini .tcard { width: 116px; height: 64px; border-radius: 10px; }
+.tmarquee.mini .tcard::after { font-size: 0.6rem; left: 6px; bottom: 5px; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -731,6 +782,286 @@ def render_vertical_timeline_html(
 
 
 # ══════════════════════════════════════════════════════════════════════════
+#  3D COLORFUL ROUTE GLOBE  (orthographic → drag to rotate)
+# ══════════════════════════════════════════════════════════════════════════
+import plotly.graph_objects as go
+from geo import geocode, _great_circle, haversine_km, suggest_transport
+
+
+def build_route_globe(origin: str, destination: str):
+    """Colorful orthographic (3D) globe with a glowing great-circle route."""
+    o = geocode(origin) if origin else None
+    d = geocode(destination) if destination else None
+
+    fig = go.Figure()
+    fig.update_geos(
+        projection_type="orthographic",
+        showland=True, landcolor="#1a6b55",
+        showocean=True, oceancolor="#0e2748",
+        showcountries=True, countrycolor="#36a888",
+        showcoastlines=True, coastlinecolor="#3fcf9b",
+        showlakes=True, lakecolor="#0e2748",
+        showrivers=True, rivercolor="#2b6fb0",
+        bgcolor="rgba(0,0,0,0)",
+        lataxis=dict(showgrid=True, gridcolor="rgba(246,192,80,0.14)"),
+        lonaxis=dict(showgrid=True, gridcolor="rgba(246,192,80,0.14)"),
+    )
+
+    pts = []
+    if o and d:
+        fig.update_geos(projection_rotation=dict(
+            lat=(o[0] + d[0]) / 2, lon=(o[1] + d[1]) / 2, roll=0))
+        lats, lons = _great_circle(o[0], o[1], d[0], d[1])
+        fig.add_trace(go.Scattergeo(lat=lats, lon=lons, mode="lines",
+                                    line=dict(width=8, color="rgba(246,192,80,.28)"), hoverinfo="skip"))
+        fig.add_trace(go.Scattergeo(lat=lats, lon=lons, mode="lines",
+                                    line=dict(width=3, color="#f6c050"), hoverinfo="skip"))
+        pts = [(origin, o, "#1cd4a5", "● From"), (destination, d, "#ff6b4a", "★ To")]
+    elif d:
+        fig.update_geos(projection_rotation=dict(lat=d[0], lon=d[1], roll=0))
+        pts = [(destination, d, "#ff6b4a", "★ To")]
+    elif o:
+        fig.update_geos(projection_rotation=dict(lat=o[0], lon=o[1], roll=0))
+        pts = [(origin, o, "#1cd4a5", "● From")]
+
+    for label, (lat, lon), color, tag in pts:
+        fig.add_trace(go.Scattergeo(
+            lat=[lat], lon=[lon], mode="markers+text",
+            text=[f"  {label.split(',')[0].title()}"], textposition="top center",
+            textfont=dict(size=13, color="#f8fafc"),
+            marker=dict(size=13, color=color, line=dict(width=2, color="white"), opacity=0.95),
+            hovertext=f"{tag}: {label.title()}", hoverinfo="text"))
+
+    fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                      margin=dict(l=0, r=0, t=0, b=0), height=470, showlegend=False,
+                      font=dict(color="#cbd5e1"), dragmode="orbit")
+    return fig, (o is not None, d is not None)
+
+
+# ── Real satellite Earth (Esri World Imagery tiles — no token needed) ───────
+_SAT_TILE = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+_USE_NEW_MAP = hasattr(go, "Scattermap")          # plotly >= 6.1 (MapLibre)
+_MapTrace = go.Scattermap if _USE_NEW_MAP else go.Scattermapbox
+
+
+def _center_zoom(o, d):
+    if o and d:
+        span = max(abs(o[0] - d[0]), abs(o[1] - d[1]), 1)
+        zoom = (1 if span > 120 else 1.5 if span > 80 else 2 if span > 45
+                else 3 if span > 20 else 4 if span > 8 else 5)
+        return (o[0] + d[0]) / 2, (o[1] + d[1]) / 2, zoom
+    if o or d:
+        p = o or d
+        return p[0], p[1], 3.2
+    return 20, 0, 0.6
+
+
+def build_route_satellite(origin: str, destination: str):
+    """Real satellite-imagery map with a glowing great-circle route."""
+    o = geocode(origin) if origin else None
+    d = geocode(destination) if destination else None
+
+    fig = go.Figure()
+    if o and d:
+        lats, lons = _great_circle(o[0], o[1], d[0], d[1])
+        fig.add_trace(_MapTrace(lat=lats, lon=lons, mode="lines",
+                                line=dict(width=4, color="#ffd54a"), hoverinfo="skip"))
+    pts = []
+    if o:
+        pts.append((origin, o, "#19f0c3", "● From"))
+    if d:
+        pts.append((destination, d, "#ff6b4a", "★ To"))
+    for label, (lat, lon), color, tag in pts:
+        fig.add_trace(_MapTrace(
+            lat=[lat], lon=[lon], mode="markers+text",
+            text=[f"  {label.split(',')[0].title()}"], textposition="top right",
+            textfont=dict(size=14, color="#ffffff"),
+            marker=dict(size=14, color=color),
+            hovertext=f"{tag}: {label.title()}", hoverinfo="text"))
+
+    clat, clon, zoom = _center_zoom(o, d)
+    layers = [{"below": "traces", "sourcetype": "raster",
+               "source": [_SAT_TILE], "sourceattribution": "Esri World Imagery"}]
+    if _USE_NEW_MAP:
+        fig.update_layout(map_style="white-bg", map_center={"lat": clat, "lon": clon},
+                          map_zoom=zoom, map_layers=layers)
+    else:
+        fig.update_layout(mapbox_style="white-bg", mapbox_center={"lat": clat, "lon": clon},
+                          mapbox_zoom=zoom, mapbox_layers=layers)
+    fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), height=470, showlegend=False,
+                      paper_bgcolor="rgba(0,0,0,0)")
+    return fig, (o is not None, d is not None)
+
+
+def build_route_map_html(origin: str, destination: str, satellite: bool = True, height: int = 470):
+    """Animated route map: a ✈️ flies from origin to destination (auto-plays).
+    Returns (html, (origin_ok, destination_ok)). Falls back to a static figure
+    when only one endpoint (or none) resolves."""
+    o = geocode(origin) if origin else None
+    d = geocode(destination) if destination else None
+
+    # Not a full route → reuse the static builders (no animation needed).
+    if not (o and d):
+        fig, ok = (build_route_satellite(origin, destination) if satellite
+                   else build_route_globe(origin, destination))
+        html = fig.to_html(full_html=False, include_plotlyjs="cdn",
+                           config={"responsive": True, "displayModeBar": False,
+                                   "scrollZoom": satellite})
+        return html, ok
+
+    lats, lons = _great_circle(o[0], o[1], d[0], d[1], n=60)
+    _mid = len(lats) // 2
+    _km = haversine_km(o, d)
+    _dlabel = f"{int(round(_km)):,} km"
+    fig = go.Figure()
+
+    if satellite:
+        MT = _MapTrace
+        fig.add_trace(MT(lat=lats, lon=lons, mode="lines",
+                         line=dict(width=4, color="#ffd54a"), hoverinfo="skip"))
+        fig.add_trace(MT(lat=[o[0], d[0]], lon=[o[1], d[1]], mode="markers+text",
+                         text=[origin.split(",")[0].title(), destination.split(",")[0].title()],
+                         textposition="top right", textfont=dict(size=13, color="#ffffff"),
+                         marker=dict(size=13, color=["#19f0c3", "#ff6b4a"]), hoverinfo="skip"))
+        fig.add_trace(MT(lat=[lats[0]], lon=[lons[0]], mode="markers+text", text=["✈️"],
+                         textfont=dict(size=26), textposition="middle center",
+                         marker=dict(size=1, color="rgba(0,0,0,0)"), hoverinfo="skip"))
+        fig.frames = [go.Frame(data=[MT(lat=[lats[i]], lon=[lons[i]], mode="markers+text",
+                      text=["✈️"], textfont=dict(size=26), textposition="middle center",
+                      marker=dict(size=1, color="rgba(0,0,0,0)"), hoverinfo="skip")],
+                      traces=[2], name=str(i)) for i in range(len(lats))]
+        # distance label at the route midpoint
+        fig.add_trace(MT(lat=[lats[_mid]], lon=[lons[_mid]], mode="text", text=[f"  {_dlabel}  "],
+                         textposition="bottom center", textfont=dict(size=13, color="#ffe9a8"),
+                         hoverinfo="skip"))
+        clat, clon, zoom = _center_zoom(o, d)
+        layers = [{"below": "traces", "sourcetype": "raster",
+                   "source": [_SAT_TILE], "sourceattribution": "Esri World Imagery"}]
+        if _USE_NEW_MAP:
+            fig.update_layout(map_style="white-bg", map_center={"lat": clat, "lon": clon},
+                              map_zoom=zoom, map_layers=layers)
+        else:
+            fig.update_layout(mapbox_style="white-bg", mapbox_center={"lat": clat, "lon": clon},
+                              mapbox_zoom=zoom, mapbox_layers=layers)
+    else:
+        fig.add_trace(go.Scattergeo(lat=lats, lon=lons, mode="lines",
+                                    line=dict(width=3, color="#f6c050"), hoverinfo="skip"))
+        fig.add_trace(go.Scattergeo(lat=[o[0], d[0]], lon=[o[1], d[1]], mode="markers+text",
+                      text=[origin.split(",")[0].title(), destination.split(",")[0].title()],
+                      textposition="top center", textfont=dict(size=12, color="#f8fafc"),
+                      marker=dict(size=10, color=["#1cd4a5", "#ff6b4a"])))
+        fig.add_trace(go.Scattergeo(lat=[lats[0]], lon=[lons[0]], mode="markers+text", text=["✈️"],
+                      textfont=dict(size=24), textposition="middle center",
+                      marker=dict(size=1, color="rgba(0,0,0,0)")))
+        fig.frames = [go.Frame(data=[go.Scattergeo(lat=[lats[i]], lon=[lons[i]], mode="markers+text",
+                      text=["✈️"], textfont=dict(size=24), textposition="middle center",
+                      marker=dict(size=1, color="rgba(0,0,0,0)"))], traces=[2], name=str(i))
+                      for i in range(len(lats))]
+        fig.add_trace(go.Scattergeo(lat=[lats[_mid]], lon=[lons[_mid]], mode="text",
+                      text=[f"  {_dlabel}  "], textposition="bottom center",
+                      textfont=dict(size=13, color="#ffe9a8")))
+        fig.update_geos(projection_type="orthographic", showland=True, landcolor="#1a6b55",
+                        showocean=True, oceancolor="#0e2748", showcountries=True,
+                        countrycolor="#36a888", showcoastlines=True, coastlinecolor="#3fcf9b",
+                        showlakes=True, lakecolor="#0e2748",
+                        projection_rotation=dict(lat=(o[0] + d[0]) / 2, lon=(o[1] + d[1]) / 2, roll=0),
+                        bgcolor="rgba(0,0,0,0)")
+
+    fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), height=height, showlegend=False,
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                      font=dict(color="#cbd5e1"))
+    html = fig.to_html(full_html=False, include_plotlyjs="cdn", auto_play=True,
+                       animation_opts={"frame": {"duration": 55, "redraw": True},
+                                       "transition": {"duration": 0}, "mode": "immediate"},
+                       config={"responsive": True, "displayModeBar": False,
+                               "scrollZoom": satellite})
+    return html, (True, True)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  AUTO-SCROLL  (follows the live agents, then releases for manual scroll)
+# ══════════════════════════════════════════════════════════════════════════
+def _start_autoscroll():
+    components.html("""
+    <script>
+    (function(){
+      try{
+        const d = window.parent.document;
+        if (window.parent.__wScroll) clearInterval(window.parent.__wScroll);
+        let n = 0;
+        window.parent.__wScroll = setInterval(function(){
+          const c = d.querySelector('section[data-testid="stMain"]')
+                 || d.querySelector('section.main')
+                 || d.querySelector('[data-testid="stAppViewContainer"]')
+                 || d.scrollingElement || d.documentElement || d.body;
+          if (c) {
+            // Claude-style: only auto-follow while the reader is near the bottom.
+            // If they scroll up to read, we stop pulling them back down.
+            const gap = c.scrollHeight - c.scrollTop - c.clientHeight;
+            if (gap < 260) c.scrollTo({ top: c.scrollHeight, behavior: 'smooth' });
+          }
+          if (++n > 400) clearInterval(window.parent.__wScroll);   // ~140s safety stop
+        }, 350);
+      }catch(e){}
+    })();
+    </script>
+    """, height=0)
+
+
+def _stop_autoscroll():
+    components.html("""
+    <script>
+    try{
+      if (window.parent.__wScroll){ clearInterval(window.parent.__wScroll); window.parent.__wScroll = null; }
+    }catch(e){}
+    </script>
+    """, height=0)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  PDF EXPORT  (pure-pip: markdown + xhtml2pdf — no system binaries needed)
+# ══════════════════════════════════════════════════════════════════════════
+def dossier_to_pdf(md_text: str, title: str = "Travel Dossier"):
+    """Render the markdown dossier to PDF bytes. Returns None if libs are missing."""
+    try:
+        import io, re
+        import markdown as _md
+        from xhtml2pdf import pisa
+    except Exception:
+        return None
+
+    # Helvetica (xhtml2pdf default) lacks ₹ and emoji glyphs — swap/strip them.
+    clean = (md_text or "").replace("₹", "Rs. ")
+    clean = re.sub(r"[\U0001F000-\U0001FAFF☀-➿←-⇿⬀-⯿️]", "", clean)
+
+    body = _md.markdown(clean, extensions=["tables", "fenced_code", "nl2br", "sane_lists"])
+    html = f"""<html><head><meta charset="utf-8"><style>
+      @page {{ size: A4; margin: 1.6cm; }}
+      body {{ font-family: Helvetica, Arial, sans-serif; font-size: 10.5px; color: #1f2937; line-height: 1.5; }}
+      h1 {{ color: #0ea5e9; font-size: 20px; margin: 0 0 4px; }}
+      h2 {{ color: #0b7285; font-size: 15px; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin-top: 16px; }}
+      h3 {{ color: #334155; font-size: 12.5px; margin-top: 12px; }}
+      table {{ width: 100%; border: 1px solid #94a3b8; margin: 8px 0; }}
+      th {{ background: #e0f2fe; border: 1px solid #94a3b8; padding: 5px; text-align: left; font-size: 10px; }}
+      td {{ border: 1px solid #cbd5e1; padding: 5px; font-size: 10px; }}
+      ul, ol {{ margin: 4px 0 4px 14px; }}
+      code {{ background: #f1f5f9; padding: 1px 3px; }}
+      .brand {{ color: #64748b; font-size: 9px; margin-top: 2px; }}
+    </style></head><body>
+      <h1>{title}</h1>
+      <div class="brand">Generated by Wanderly &middot; AI Travel Concierge</div>
+      <hr/>
+      {body}
+    </body></html>"""
+    buf = io.BytesIO()
+    try:
+        result = pisa.CreatePDF(html, dest=buf, encoding="utf-8")
+    except Exception:
+        return None
+    return None if result.err else buf.getvalue()
+
+
+# ══════════════════════════════════════════════════════════════════════════
 #  SESSION STATE INITIALIZATION
 # ══════════════════════════════════════════════════════════════════════════
 if "chat_history" not in st.session_state:
@@ -761,6 +1092,24 @@ if "hitl_stage" not in st.session_state:
 # ══════════════════════════════════════════════════════════════════════════
 #  SIDEBAR: CONTROLS & ARCHITECTURE
 # ══════════════════════════════════════════════════════════════════════════
+# Shared travel/nature imagery for both the top ribbon and the permanent sidebar strip
+_RIBBON = [
+    ("Tokyo",      "https://images.unsplash.com/photo-1540959733332-eab4deabeeaf?w=500&q=70"),
+    ("Paris",      "https://images.unsplash.com/photo-1502602898657-3e91760cbb34?w=500&q=70"),
+    ("Swiss Alps", "https://images.unsplash.com/photo-1530122037265-a5f1f91d3b99?w=500&q=70"),
+    ("Bangkok",    "https://images.unsplash.com/photo-1508009603885-50cf7c579365?w=500&q=70"),
+    ("Dubai",      "https://images.unsplash.com/photo-1512453979798-5ea266f8880c?w=500&q=70"),
+]
+
+
+def _ribbon_html(mini: bool = False) -> str:
+    tiles = "".join(
+        f'<div class="tcard" data-label="{lbl}" style="background-image:url(\'{u}\')"></div>'
+        for lbl, u in (_RIBBON * 2))
+    cls = "tmarquee mini" if mini else "tmarquee"
+    return f'<div class="{cls}"><div class="tmarquee-track">{tiles}</div></div>'
+
+
 with st.sidebar:
     st.markdown("<h2 style='font-family:Playfair Display, serif; margin:0;'>🧭 Wanderly</h2>", unsafe_allow_html=True)
     st.caption("Autonomous Travel Intelligence with MCP & LangGraph")
@@ -816,6 +1165,10 @@ with st.sidebar:
     st.markdown("<div style='font-size:0.75rem; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.1em; margin-top:1.5rem;'>System Guardrails</div>", unsafe_allow_html=True)
     st.caption("🛡️ Active: Prompt Injection Defense, Travel Scope Validation, PII Scrubbing, Schema Guard.")
 
+    # Permanent little moving travel strip (always on screen)
+    st.markdown("<div style='font-size:0.7rem; font-weight:700; color:#f6c050; text-transform:uppercase; letter-spacing:0.1em; margin-top:1.3rem;'>✨ Wanderlust</div>", unsafe_allow_html=True)
+    st.markdown(_ribbon_html(mini=True), unsafe_allow_html=True)
+
 
 # ══════════════════════════════════════════════════════════════════════════
 #  HERO SECTION
@@ -827,6 +1180,9 @@ st.markdown("""
     <div class="hero-p">Live flight intelligence, curated hotel shortlists, real-time climate forecasting, and executive-grade travel itineraries with continuous conversation.</div>
 </div>
 """, unsafe_allow_html=True)
+
+# ── Continuously-moving travel / nature inspiration ribbon ──
+st.markdown(_ribbon_html(mini=False), unsafe_allow_html=True)
 
 # ── Destination Quick Inspiration Strip ──
 DESTINATIONS = [
@@ -850,9 +1206,62 @@ st.markdown("<br>", unsafe_allow_html=True)
 
 
 # ══════════════════════════════════════════════════════════════════════════
+#  ROUTE EXPLORER: 3D COLORFUL GLOBE (from → to)
+# ══════════════════════════════════════════════════════════════════════════
+st.markdown("<div class='panel-title'>🌍 Route Explorer · Watch a ✈️ fly your route</div>", unsafe_allow_html=True)
+rc1, rc2 = st.columns(2)
+with rc1:
+    route_from = st.text_input("From", key="route_from", placeholder="e.g. Mumbai")
+with rc2:
+    route_to = st.text_input("To", key="route_to", placeholder="e.g. Tokyo")
+
+_map_view = st.radio("Map view", ["🛰️ Satellite", "🌐 3D Globe"], horizontal=True,
+                     index=0, label_visibility="collapsed")
+
+if route_from or route_to:
+    _is_sat = _map_view.startswith("🛰️")
+    _move_hint = "drag to pan · scroll to zoom in" if _is_sat else "drag to rotate the globe"
+    try:
+        _map_html, (_o_ok, _d_ok) = build_route_map_html(route_from, route_to, satellite=_is_sat, height=460)
+        st.markdown("<div class='globe-wrap'>", unsafe_allow_html=True)
+        components.html(_map_html, height=472, scrolling=False)
+        st.markdown("</div>", unsafe_allow_html=True)
+    except Exception:
+        # Safety fallback to a static chart if the animated embed fails
+        _mfig, (_o_ok, _d_ok) = (build_route_satellite(route_from, route_to) if _is_sat
+                                 else build_route_globe(route_from, route_to))
+        st.markdown("<div class='globe-wrap'>", unsafe_allow_html=True)
+        st.plotly_chart(_mfig, use_container_width=True,
+                        config={"displayModeBar": False, "scrollZoom": _is_sat})
+        st.markdown("</div>", unsafe_allow_html=True)
+    _notes = []
+    if route_from and not _o_ok:
+        _notes.append(f"couldn't place **{route_from}**")
+    if route_to and not _d_ok:
+        _notes.append(f"couldn't place **{route_to}**")
+    if _notes:
+        st.caption("🔎 " + ", ".join(_notes) + " — the planner still works; try a nearby major city for the map.")
+    elif _o_ok and _d_ok:
+        _oc, _dc = geocode(route_from), geocode(route_to)
+        if _oc and _dc:
+            _km = haversine_km(_oc, _dc)
+            _mode_lbl, st.session_state["_transport_hint"] = suggest_transport(_km)
+            st.caption(f"🧭 {route_from.title()} → {route_to.title()} · {_mode_lbl} · {_move_hint}")
+        else:
+            st.caption(f"🧭 {route_from.title()} → {route_to.title()} · {_move_hint}")
+    elif route_to:
+        st.caption(f"📍 Destination set to {route_to.title()} · used for planning when your chat has no city")
+else:
+    st.caption("Type a departure city and destination above to plot your route — and it feeds the planner too.")
+
+st.markdown("<br>", unsafe_allow_html=True)
+
+
+# ══════════════════════════════════════════════════════════════════════════
 #  FUNCTION: RUN AGENT PIPELINE
 # ══════════════════════════════════════════════════════════════════════════
 def run_agent_workflow(prompt: str, is_followup: bool = False):
+    _start_autoscroll()   # follow the live agent crew as cards stream in
     config = {"configurable": {"thread_id": st.session_state.thread_id}}
 
     state_input = {
@@ -1053,7 +1462,9 @@ if hitl_enabled and st.session_state.intermediate_findings.get("flight_results")
                 result = run_agent_workflow(approval_prompt, is_followup=False)
                 st.markdown(DOSSIER_BADGE_HTML, unsafe_allow_html=True)
                 st.markdown(result)
+                _stop_autoscroll()
             st.session_state.chat_history.append({"role": "assistant", "content": result})
+            st.session_state._scroll_to_answer = True
             st.rerun()
 
 
@@ -1062,8 +1473,12 @@ if hitl_enabled and st.session_state.intermediate_findings.get("flight_results")
 # ══════════════════════════════════════════════════════════════════════════
 st.markdown("<div class='panel-title'>💬 Continuous Trip Consultation</div>", unsafe_allow_html=True)
 
-for msg in st.session_state.chat_history:
+_last_idx = len(st.session_state.chat_history) - 1
+for _i, msg in enumerate(st.session_state.chat_history):
     with st.chat_message(msg["role"]):
+        # Anchor at the top of the most recent answer so we can jump here after planning.
+        if msg["role"] == "assistant" and _i == _last_idx:
+            st.markdown("<div id='wanderly-answer-top'></div>", unsafe_allow_html=True)
         if msg["role"] == "assistant" and ("# 🧭" in msg["content"] or "Master Dossier" in msg["content"] or "Travel Master Dossier" in msg["content"]):
             st.markdown(DOSSIER_BADGE_HTML, unsafe_allow_html=True)
         st.markdown(msg["content"])
@@ -1109,25 +1524,61 @@ if st.session_state.current_dossier and len(st.session_state.current_dossier) > 
     st.markdown("---")
     st.markdown("<div class='panel-title'>📋 Executive Travel Dossier</div>", unsafe_allow_html=True)
     
-    # Save to disk
+    # Save to disk (markdown copy) + build PDF
     save_dir = os.path.join(os.path.dirname(__file__), "travel_plans")
     os.makedirs(save_dir, exist_ok=True)
-    filename = f"dossier_{st.session_state.thread_id}_{datetime.now().strftime('%Y%m%d')}.md"
-    file_path = os.path.join(save_dir, filename)
-    with open(file_path, "w", encoding="utf-8") as f:
+    stamp = datetime.now().strftime("%Y%m%d")
+    base = f"dossier_{st.session_state.thread_id}_{stamp}"
+    md_path = os.path.join(save_dir, base + ".md")
+    with open(md_path, "w", encoding="utf-8") as f:
         f.write(st.session_state.current_dossier)
 
-    dl_col1, dl_col2 = st.columns([1, 3])
+    _trip_title = f"Travel Dossier · {(st.session_state.get('route_to') or '').title() or 'Your Trip'}"
+    pdf_bytes = dossier_to_pdf(st.session_state.current_dossier, title=_trip_title)
+
+    # Also save the PDF to disk when available
+    if pdf_bytes:
+        try:
+            with open(os.path.join(save_dir, base + ".pdf"), "wb") as f:
+                f.write(pdf_bytes)
+        except Exception:
+            pass
+
+    dl_col1, dl_col2, dl_col3 = st.columns([1.4, 1, 2])
     with dl_col1:
-        st.download_button(
-            "⬇️ Download Markdown Dossier",
-            data=st.session_state.current_dossier,
-            file_name=filename,
-            mime="text/markdown",
-            use_container_width=True
-        )
+        if pdf_bytes:
+            st.download_button(
+                "⬇️ Download PDF Dossier",
+                data=pdf_bytes,
+                file_name=base + ".pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
+        else:
+            st.download_button(
+                "⬇️ Download Dossier (.md)",
+                data=st.session_state.current_dossier,
+                file_name=base + ".md",
+                mime="text/markdown",
+                use_container_width=True,
+                help="For PDF export, run:  pip install markdown xhtml2pdf  then rerun the app.",
+            )
     with dl_col2:
-        st.markdown(f"<div style='color:#1cd4a5; padding-top:0.5rem;'>💾 Auto-saved to <code>travel_plans/{filename}</code></div>", unsafe_allow_html=True)
+        st.download_button(
+            "⬇️ Markdown",
+            data=st.session_state.current_dossier,
+            file_name=base + ".md",
+            mime="text/markdown",
+            use_container_width=True,
+        )
+    with dl_col3:
+        _saved = f"{base}.pdf" if pdf_bytes else f"{base}.md"
+        st.markdown(f"<div style='color:#1cd4a5; padding-top:0.5rem;'>💾 Auto-saved to <code>travel_plans/{_saved}</code></div>", unsafe_allow_html=True)
+
+    if not pdf_bytes:
+        st.warning("📄 **PDF export is off** because the PDF libraries aren't installed in this environment. "
+                   "Turn it on by running this with the **same Python you launch the app with**, then restart:\n\n"
+                   "`.\\venv\\Scripts\\python.exe -m pip install markdown xhtml2pdf`")
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1161,19 +1612,63 @@ elif user_prompt:
     prompt_to_process = user_prompt
 
 if prompt_to_process:
-    # 1. Display user query in chat
+    # Is this a follow-up to an existing plan, or a brand-new trip?
+    has_prior_plan = bool(st.session_state.current_dossier and len(st.session_state.current_dossier) > 100)
+
+    # 0. Only for a NEW plan: if the typed message names no city but the Route
+    #    Explorer From/To boxes are filled, fold them in so the planner gets a
+    #    destination. We do NOT do this for follow-ups — otherwise an off-topic
+    #    follow-up ("revise the definition of agentic AI") would be silently
+    #    turned into a travel request and bypass the guardrail.
+    effective_prompt = prompt_to_process
+    if not has_prior_plan:
+        try:
+            if geocode(prompt_to_process) is None:
+                _rt = (st.session_state.get("route_to") or "").strip()
+                _rf = (st.session_state.get("route_from") or "").strip()
+                if _rt:
+                    effective_prompt = f"{prompt_to_process} — plan this trip to {_rt}"
+                    if _rf:
+                        effective_prompt += f" departing from {_rf}"
+            # Attach the transport-mode hint so the planner recommends the right mode
+            # (e.g. road/rail for short hops instead of an absurd 150 km flight).
+            _hint = st.session_state.get("_transport_hint")
+            if _hint:
+                effective_prompt += f"\n\n[Transport note for the flight section: {_hint}]"
+        except Exception:
+            effective_prompt = prompt_to_process
+
+    # 1. Display the user's original query in chat
     st.session_state.chat_history.append({"role": "user", "content": prompt_to_process})
     with st.chat_message("user"):
         st.markdown(prompt_to_process)
 
-    # 2. Check if this is a follow-up or new request
-    has_prior_plan = bool(st.session_state.current_dossier and len(st.session_state.current_dossier) > 100)
-    
     # 3. Execute workflow and render in full width
     with st.chat_message("assistant"):
-        response = run_agent_workflow(prompt_to_process, is_followup=has_prior_plan)
+        response = run_agent_workflow(effective_prompt, is_followup=has_prior_plan)
         st.markdown(DOSSIER_BADGE_HTML, unsafe_allow_html=True)
         st.markdown(response)
+        _stop_autoscroll()   # final output is in view — release for manual scroll
 
     st.session_state.chat_history.append({"role": "assistant", "content": response})
+    st.session_state._scroll_to_answer = True   # land on the TOP of the new plan
     st.rerun()
+
+# ══════════════════════════════════════════════════════════════════════════
+#  POST-RENDER: after a plan is generated, jump to the TOP of the final output
+#  (not the bottom), then let the user scroll freely.
+# ══════════════════════════════════════════════════════════════════════════
+if st.session_state.get("_scroll_to_answer"):
+    st.session_state._scroll_to_answer = False
+    components.html("""
+    <script>
+    try{
+      if (window.parent.__wScroll){ clearInterval(window.parent.__wScroll); window.parent.__wScroll = null; }
+      const d = window.parent.document;
+      setTimeout(function(){
+        const el = d.getElementById('wanderly-answer-top');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 350);
+    }catch(e){}
+    </script>
+    """, height=0)
